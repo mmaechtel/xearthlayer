@@ -42,6 +42,10 @@ pub struct SimState {
     /// `None` until X-Plane reports a usable frame period, or when its
     /// version does not publish one.
     pub frame_rate: Option<u16>,
+    /// Date of the flight as a 0-based day of the year (0 = 1 January), for
+    /// the seasonal colours. `None` until X-Plane reports a day inside a
+    /// year, or when its version does not publish one.
+    pub local_date_days: Option<u16>,
 }
 
 impl Default for SimState {
@@ -57,6 +61,7 @@ impl Default for SimState {
             replay: false,
             sim_speed: 1,
             frame_rate: None,
+            local_date_days: None,
         }
     }
 }
@@ -81,6 +86,9 @@ impl SimState {
             frame_rate: values
                 .get(datarefs::FRAME_RATE_PERIOD)
                 .and_then(|period| frame_rate_from_period(*period)),
+            local_date_days: values
+                .get(datarefs::LOCAL_DATE_DAYS)
+                .and_then(|days| day_of_year(*days)),
         }
     }
 
@@ -104,9 +112,37 @@ fn frame_rate_from_period(period: f64) -> Option<u16> {
     (period.is_finite() && period > 0.0).then(|| (1.0 / period).round().min(u16::MAX as f64) as u16)
 }
 
+/// A 0-based day of the year from the dataref value, or `None` when it is
+/// not a day inside a year (leap years have a day 365).
+fn day_of_year(days: f64) -> Option<u16> {
+    (days.is_finite() && (0.0..366.0).contains(&days)).then_some(days as u16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_local_date_days_is_read_when_present() {
+        let mut values = HashMap::new();
+        assert_eq!(SimState::from_dataref_values(&values).local_date_days, None);
+        values.insert(datarefs::LOCAL_DATE_DAYS.to_string(), 287.0);
+        assert_eq!(
+            SimState::from_dataref_values(&values).local_date_days,
+            Some(287)
+        );
+    }
+
+    #[test]
+    fn test_local_date_days_outside_a_year_is_ignored() {
+        for bad in [-1.0, 366.0, f64::NAN, f64::INFINITY] {
+            let mut values = HashMap::new();
+            values.insert(datarefs::LOCAL_DATE_DAYS.to_string(), bad);
+            assert_eq!(SimState::from_dataref_values(&values).local_date_days, None);
+        }
+        assert_eq!(day_of_year(0.0), Some(0));
+        assert_eq!(day_of_year(365.0), Some(365));
+    }
 
     #[test]
     fn test_sim_state_from_dataref_values() {
@@ -191,6 +227,7 @@ mod tests {
             replay: false,
             sim_speed: 1,
             frame_rate: None,
+            local_date_days: None,
         };
         assert!(flying.should_prefetch());
     }

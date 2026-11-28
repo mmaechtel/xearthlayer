@@ -39,6 +39,8 @@ pub struct ConfigFile {
     pub fuse: FuseSettings,
     /// Night lighting settings
     pub night: NightSettings,
+    /// Seasonal colour settings
+    pub season: crate::season::SeasonSettings,
     /// Terminal dashboard settings
     pub tui: TuiSettings,
 }

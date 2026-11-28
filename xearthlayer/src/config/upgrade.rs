@@ -1006,6 +1006,15 @@ disk_io_concurrent = 64
         }
     }
 
+    /// Whether `[prefetch]` still has the retired `mode` line. `[season]` has
+    /// a current `mode` of its own, so the file's text cannot answer this.
+    fn prefetch_has_mode(path: &std::path::Path) -> bool {
+        ini::Ini::load_from_file(path)
+            .unwrap()
+            .section(Some("prefetch"))
+            .is_some_and(|section| section.get("mode").is_some())
+    }
+
     #[test]
     fn upgrade_turns_mode_disabled_into_enabled_false() {
         let temp_dir = TempDir::new().unwrap();
@@ -1025,7 +1034,7 @@ disk_io_concurrent = 64
         assert_eq!(result.folded_values, [FOLDED_VALUES[0]]);
         let contents = std::fs::read_to_string(&config_path).unwrap();
         assert!(contents.contains("\nenabled = false\n"), "{contents}");
-        assert!(!contents.contains("\nmode ="), "{contents}");
+        assert!(!prefetch_has_mode(&config_path), "{contents}");
         assert!(!analyze_config(&config_path).unwrap().needs_upgrade);
         assert!(
             !ConfigFile::load_from(&config_path)
@@ -1057,7 +1066,7 @@ disk_io_concurrent = 64
                 contents.contains(&format!("\nenabled = {expected}\n")),
                 "{enabled} {mode}"
             );
-            assert!(!contents.contains("\nmode ="), "{enabled} {mode}");
+            assert!(!prefetch_has_mode(&config_path), "{enabled} {mode}");
         }
     }
 

@@ -255,6 +255,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
     - Publisher copies `yOrtho4XP_Night/` recipes into the package's `night/` folder
     - See `docs/dev/night-lighting-design.md`
 
+20. **Seasonal Colours** (`xearthlayer/src/season/`)
+    - Recolours virtual ortho textures for the season of the flight as FUSE serves them; the caches and the tile an open handle pins stay season-neutral, so a season change needs no download and no re-encode
+    - `Season::at(day, latitude)`: astronomical seasons from `sim/time/local_date_days` (an optional Web API dataref, `SimState::local_date_days`), reversed in the south, `None` between the tropics (23.44°). The latitude is the texture's own (`texture_latitude(row, chunk_zoom)`), not the aircraft's
+    - `SeasonLook` (`look.rs`): five values from -1 to 1 applied in order (brightness, contrast, saturation, temperature, vegetation); vegetation turns the hue of green-dominant colours only. `GradeTable` (`table.rs`) is a look for all 65,536 RGB565 colours
+    - `graded_range` (`blocks.rs`) remaps the two endpoints of every BC1 block (the colour half of a BC3 block) that a byte range touches; blocks sit at `128 + n * block size` across all mipmap levels, so any read range grades on its own and the result does not depend on how the kernel splits reads. BC1 blocks are kept in the mode they were encoded in (swap endpoints and rewrite indices), else index 3 turns black
+    - `SeasonGrader::serve` (`grader.rs`) is called from `Fuse3OrthoUnionFS::read`; an ungraded texture (summer by default, tropics, non-BC DDS) is still the zero-copy slice. Mode `off` or all-neutral looks install no grader (`MountManager::set_season`). `auto` uses the computer's date until X-Plane reports one and follows date changes (no latch)
+    - Lit textures and real DDS files in packages are never graded
+    - See `docs/dev/seasonal-colour-design.md`
+
 ### Module Dependencies
 
 ```
@@ -476,6 +485,9 @@ xearthlayer-publish --library <gen> <command>              # Any command in anot
 | `xearthlayer/src/night/generator/cpu.rs` | CpuLitGenerator: per-texel lit generation from ground position |
 | `xearthlayer/src/night/generator/tiling.rs` | Hex stochastic tiling of the Laminar pattern in Web Mercator metres |
 | `xearthlayer/src/night/generator/led.rs` | LED lighting model: regions, patches, colour temperature, recolour |
+| `xearthlayer/src/season/blocks.rs` | BC1/BC3 endpoint remap over a byte range of a DDS, mode-preserving |
+| `xearthlayer/src/season/grader.rs` | SeasonGrader (per-read grading service), SeasonSettings, SimDate |
+| `xearthlayer/src/season/look.rs` | SeasonLook: the five values and the colour arithmetic |
 | `xearthlayer/src/ortho_union/index.rs` | OrthoUnionIndex implementation |
 | `xearthlayer/src/ortho_union/builder.rs` | OrthoUnionIndexBuilder (with progress + caching) |
 | `xearthlayer/src/update/mod.rs` | Version update checking (VersionManifest, UpdateInfo) |
@@ -522,6 +534,7 @@ Key sections:
 - `[executor]` - Per-chunk download behaviour only: `request_timeout_secs` and `max_retries`, which reach the executor through `ServiceConfig::chunk_download_config()`. Concurrency is NOT configurable: pool capacities, task dispatch limits and channel capacities are derived from logical core count by `ResourcePoolConfig::default()`. `max_concurrent_jobs` and `retry_base_delay_ms` were removed in #249; the backoff base is a literal in `tasks/download_chunks.rs`
 - `[fuse]` - FUSE kernel limits (max_background, congestion_threshold)
 - `[night]` - Night lighting (enabled, default true)
+- `[season]` - Seasonal colours (`mode`: auto/spring/summer/autumn/winter/off; `spring`, `summer`, `autumn`, `winter`: five values each)
 - `[tui]` - Dashboard display (symbols: auto/emoji/plain; `auto` detection in `xearthlayer-cli/src/ui/symbols.rs`)
 - `[packages]` - Package manager settings (concurrent_downloads: parallel part downloads 1-10). `library_url` defaults to library generation v2, `DEFAULT_LIBRARY_URL` (#334); the pre-0.5 root URL (`LEGACY_LIBRARY_URL`) and the alpha staging URL are retired values (`DEPRECATED_VALUES`) the parser reads as v2, and the layout migration keeps the legacy copy of the config on the old URL for a 0.4.x rollback
 
@@ -623,6 +636,7 @@ matrix jobs are renamed.
 - **Memory telemetry**: `docs/dev/memory-telemetry.md` (periodic memory sampling, trace interpretation, confounders)
 - **Cache integrity model**: `docs/dev/cache-integrity-design.md` (bounded reads, atomic durable writes, discard-on-reject, shared by every on-disk cache)
 - **Night lighting**: `docs/dev/night-lighting-design.md` (phases 1, 2a and 2b implemented (packaging, black serving, real lit sizes, generated lit textures), plus the lit disk cache and LED lighting: lit textures served through FUSE, generated from OXO `.oxn` recipes and the user's Laminar lit art; a separate lit path beside the ortho executor)
+- **Seasonal colours**: `docs/dev/seasonal-colour-design.md` (season choice, the five-value look, BC1 block recolouring per FUSE read, measurements)
 - **CI/CD pipeline**: `docs/dev/cicd.md` (branch model, release job graph, platform tiers, version propagation)
 - **Homebrew tap**: `docs/dev/cicd.md` "Homebrew Tap" (four casks, `xearthlayer`, `xearthlayer@prerelease`, `xearthlayer-publish` and `xearthlayer-publish@prerelease`, rendered from `pkg/homebrew/*.rb.tmpl` by `scripts/homebrew/render-cask.sh` in the publish job and pushed to `HOMEBREW_TAP_REPO`; never edited by hand; casks because a formula cannot depend on the `macfuse` cask)
 - **macOS signing**: `docs/dev/macos-signing-runbook.md` (Developer ID Application certificate for the binaries and Developer ID Installer certificate for the `.pkg` installers, notarization via App Store Connect API key, the seven `APPLE_*` release secrets, `scripts/macos/sign-and-notarize.sh` and `scripts/macos/build-pkg.sh` shared by `release.yml` and `make sign-macos` / `make pkg-macos`, helpers in `scripts/macos/lib.sh` with tests under `scripts/macos/tests` run by `make test-scripts`; no entitlements because the binaries link only Apple frameworks and spawn `mount_macfuse` as a process)

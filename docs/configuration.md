@@ -498,6 +498,42 @@ enabled = true
 brightness = 1.0
 ```
 
+### [season]
+
+Controls seasonal colours. Ortho photos are mostly taken in summer; XEarthLayer changes the colours of the textures it generates to suit the season of the flight. Nothing extra is downloaded, and no snow is drawn.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `mode` | `auto` | `auto` follows the flight's date in X-Plane. `spring`, `summer`, `autumn` or `winter` uses that season whatever the date. `off` never changes a texture |
+| `spring` | `0 0 0 0 0.1` | Colour change in spring: green a little yellower |
+| `summer` | `0 0 0 0 0` | Colour change in summer: the photo as delivered |
+| `autumn` | `0 0 -0.1 0 0.25` | Colour change in autumn: green yellower and paler |
+| `winter` | `0 0 -0.15 0 0.4` | Colour change in winter: green turns olive |
+
+With `auto`, the seasons are the astronomical ones (spring from 20 March, summer from 21 June, autumn from 23 September, winter from 21 December) and are reversed in the southern hemisphere, by the latitude of each texture. Between the tropics (latitudes below 23.44°) no texture is changed, in any mode. Until X-Plane reports the flight's date, the date of your computer is used.
+
+Each season's colour change is five numbers from -1 to 1, separated by spaces or commas, where 0 means no change:
+
+| Position | Value | Negative | Positive |
+|----------|-------|----------|----------|
+| 1 | brightness | darker | brighter |
+| 2 | contrast | flatter | more contrast |
+| 3 | saturation | paler (-1 is grey) | more colourful |
+| 4 | temperature | cooler (blue up, red down) | warmer (red up, blue down), about 12% at 1 |
+| 5 | vegetation | a fresher green | green turned towards yellow and russet, up to 75° of hue at 1 |
+
+Vegetation changes only what is green in the photo. Brown fields, roofs, roads and water keep their colour.
+
+X-Plane reads each texture once. If you change the date during a flight, only scenery loaded afterwards shows the new season; a new flight loads all of its scenery in the season of its date. The cache holds the textures without any seasonal change, so changing these settings needs no cache clear and no new downloads. Night lighting textures are not changed. Scenery from installed packages that ships its own DDS files is not changed either.
+
+**Example:**
+```ini
+[season]
+mode = auto
+; a stronger autumn: paler, a little warmer, greens well on their way to russet
+autumn = 0 0 -0.2 0.2 0.5
+```
+
 ### [tui]
 
 Controls the terminal dashboard.
@@ -596,6 +632,15 @@ congestion_threshold = 192
 enabled = true
 ; Overall lit brightness, 0.5 to 1.5 (development setting)
 brightness = 1.0
+
+[season]
+; Seasonal colours: auto, spring, summer, autumn, winter or off
+mode = auto
+; Per season: brightness contrast saturation temperature vegetation (-1 to 1)
+spring = 0 0 0 0 0.1
+summer = 0 0 0 0 0
+autumn = 0 0 -0.1 0 0.25
+winter = 0 0 -0.15 0 0.4
 
 [tui]
 ; Status pane symbols: auto, emoji or plain
@@ -714,6 +759,8 @@ Run 'xearthlayer config upgrade' to update your configuration.
 | `logging.file` | path | Log file location |
 | `night.enabled` | `true`, `false` | Serve generated night lighting textures |
 | `night.brightness` | 0.5 to 1.5 | Overall lit brightness (development setting) |
+| `season.mode` | `auto`, `spring`, `summer`, `autumn`, `winter`, `off` | Which season's colours the ortho textures get |
+| `season.spring`, `season.summer`, `season.autumn`, `season.winter` | five numbers, -1 to 1 | That season's brightness, contrast, saturation, temperature and vegetation change |
 | `tui.symbols` | `auto`, `emoji`, `plain` | Status pane symbols (default `auto`) |
 
 ## CLI Overrides

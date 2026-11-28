@@ -11,6 +11,7 @@ use super::file::ConfigFile;
 use super::parser::expand_tilde;
 use super::size::{format_size, parse_size};
 use crate::dds::DdsFormat;
+use crate::season::Season;
 
 /// Display value used in place of any [`ConfigKey::is_sensitive`] value
 /// when the call site has no business showing the raw secret (notably
@@ -117,6 +118,13 @@ pub enum ConfigKey {
     NightEnabled,
     NightBrightness,
 
+    // Seasonal colour settings
+    SeasonMode,
+    SeasonSpring,
+    SeasonSummer,
+    SeasonAutumn,
+    SeasonWinter,
+
     // Terminal dashboard settings
     TuiSymbols,
 }
@@ -190,6 +198,11 @@ impl FromStr for ConfigKey {
             "night.enabled" => Ok(ConfigKey::NightEnabled),
             "tui.symbols" => Ok(ConfigKey::TuiSymbols),
             "night.brightness" => Ok(ConfigKey::NightBrightness),
+            "season.mode" => Ok(ConfigKey::SeasonMode),
+            "season.spring" => Ok(ConfigKey::SeasonSpring),
+            "season.summer" => Ok(ConfigKey::SeasonSummer),
+            "season.autumn" => Ok(ConfigKey::SeasonAutumn),
+            "season.winter" => Ok(ConfigKey::SeasonWinter),
 
             _ => Err(ConfigKeyError::UnknownKey(s.to_string())),
         }
@@ -255,6 +268,11 @@ impl ConfigKey {
             ConfigKey::NightEnabled => "night.enabled",
             ConfigKey::TuiSymbols => "tui.symbols",
             ConfigKey::NightBrightness => "night.brightness",
+            ConfigKey::SeasonMode => "season.mode",
+            ConfigKey::SeasonSpring => "season.spring",
+            ConfigKey::SeasonSummer => "season.summer",
+            ConfigKey::SeasonAutumn => "season.autumn",
+            ConfigKey::SeasonWinter => "season.winter",
         }
     }
 
@@ -387,6 +405,11 @@ impl ConfigKey {
             ConfigKey::NightEnabled => config.night.enabled.to_string(),
             ConfigKey::TuiSymbols => config.tui.symbols.clone(),
             ConfigKey::NightBrightness => config.night.brightness.to_string(),
+            ConfigKey::SeasonMode => config.season.mode.to_string(),
+            ConfigKey::SeasonSpring => config.season.look(Season::Spring).to_string(),
+            ConfigKey::SeasonSummer => config.season.look(Season::Summer).to_string(),
+            ConfigKey::SeasonAutumn => config.season.look(Season::Autumn).to_string(),
+            ConfigKey::SeasonWinter => config.season.look(Season::Winter).to_string(),
         }
     }
 
@@ -568,6 +591,23 @@ impl ConfigKey {
                 config.night.brightness = value.parse().unwrap();
             }
 
+            // Seasonal colour settings
+            ConfigKey::SeasonMode => {
+                config.season.mode = value.parse().unwrap();
+            }
+            ConfigKey::SeasonSpring => {
+                config.season.looks[Season::Spring.index()] = value.parse().unwrap();
+            }
+            ConfigKey::SeasonSummer => {
+                config.season.looks[Season::Summer.index()] = value.parse().unwrap();
+            }
+            ConfigKey::SeasonAutumn => {
+                config.season.looks[Season::Autumn.index()] = value.parse().unwrap();
+            }
+            ConfigKey::SeasonWinter => {
+                config.season.looks[Season::Winter.index()] = value.parse().unwrap();
+            }
+
             // Terminal dashboard settings
             ConfigKey::TuiSymbols => {
                 config.tui.symbols = value.to_lowercase();
@@ -647,6 +687,11 @@ impl ConfigKey {
             ConfigKey::FuseCongestionThreshold => Box::new(IntegerRangeSpec::new(1, 1024)),
             ConfigKey::NightEnabled => Box::new(BooleanSpec),
             ConfigKey::NightBrightness => Box::new(FloatRangeSpec::new(0.5, 1.5)),
+            ConfigKey::SeasonMode => Box::new(SeasonModeSpec),
+            ConfigKey::SeasonSpring
+            | ConfigKey::SeasonSummer
+            | ConfigKey::SeasonAutumn
+            | ConfigKey::SeasonWinter => Box::new(SeasonLookSpec),
             ConfigKey::TuiSymbols => Box::new(OneOfSpec::new(super::defaults::TUI_SYMBOLS_VALUES)),
         }
     }
@@ -710,6 +755,12 @@ impl ConfigKey {
             // Night lighting settings
             ConfigKey::NightEnabled,
             ConfigKey::NightBrightness,
+            // Seasonal colour settings
+            ConfigKey::SeasonMode,
+            ConfigKey::SeasonSpring,
+            ConfigKey::SeasonSummer,
+            ConfigKey::SeasonAutumn,
+            ConfigKey::SeasonWinter,
             // Terminal dashboard settings
             ConfigKey::TuiSymbols,
         ]
@@ -851,6 +902,27 @@ impl ValueSpecification for FloatRangeSpec {
                     ))
                 }
             })
+    }
+}
+
+/// Specification for `season.mode`.
+struct SeasonModeSpec;
+
+impl ValueSpecification for SeasonModeSpec {
+    fn is_satisfied_by(&self, value: &str) -> Result<(), String> {
+        value.parse::<crate::season::SeasonMode>().map(|_| ())
+    }
+}
+
+/// Specification for a season's five colour values.
+struct SeasonLookSpec;
+
+impl ValueSpecification for SeasonLookSpec {
+    fn is_satisfied_by(&self, value: &str) -> Result<(), String> {
+        value
+            .parse::<crate::season::SeasonLook>()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -1003,6 +1075,59 @@ mod tests {
         assert_eq!(ConfigKey::NightEnabled.get(&config), "false");
         assert!(ConfigKey::NightEnabled.set(&mut config, "maybe").is_err());
         assert!(!config.night.enabled, "a rejected value changes nothing");
+    }
+
+    #[test]
+    fn season_mode_parses_enumerates_and_validates() {
+        use crate::season::SeasonMode;
+        assert_eq!(
+            "season.mode".parse::<ConfigKey>().unwrap(),
+            ConfigKey::SeasonMode
+        );
+        assert!(ConfigKey::all().contains(&ConfigKey::SeasonMode));
+        let mut config = ConfigFile::default();
+        assert_eq!(ConfigKey::SeasonMode.get(&config), "auto");
+        ConfigKey::SeasonMode.set(&mut config, "winter").unwrap();
+        assert_eq!(config.season.mode, SeasonMode::Fixed(Season::Winter));
+        ConfigKey::SeasonMode.set(&mut config, "off").unwrap();
+        assert_eq!(ConfigKey::SeasonMode.get(&config), "off");
+        assert!(ConfigKey::SeasonMode.set(&mut config, "monsoon").is_err());
+        assert_eq!(
+            config.season.mode,
+            SeasonMode::Off,
+            "a rejected value changes nothing"
+        );
+    }
+
+    #[test]
+    fn season_looks_parse_enumerate_and_validate() {
+        let keys = [
+            (ConfigKey::SeasonSpring, "season.spring", Season::Spring),
+            (ConfigKey::SeasonSummer, "season.summer", Season::Summer),
+            (ConfigKey::SeasonAutumn, "season.autumn", Season::Autumn),
+            (ConfigKey::SeasonWinter, "season.winter", Season::Winter),
+        ];
+        for (key, name, season) in keys {
+            assert_eq!(name.parse::<ConfigKey>().unwrap(), key);
+            assert_eq!(key.name(), name);
+            assert!(ConfigKey::all().contains(&key));
+
+            let mut config = ConfigFile::default();
+            let default = crate::season::SeasonLook::default_for(season);
+            assert_eq!(key.get(&config), default.to_string());
+
+            key.set(&mut config, "0.1 0 -0.5 0.2 1").unwrap();
+            assert_eq!(key.get(&config), "0.1 0 -0.5 0.2 1");
+            assert_eq!(config.season.look(season).vegetation, 1.0);
+
+            assert!(key.set(&mut config, "0 0 0 0").is_err(), "four values");
+            assert!(key.set(&mut config, "0 0 0 0 2").is_err(), "out of range");
+            assert_eq!(key.get(&config), "0.1 0 -0.5 0.2 1");
+        }
+        assert_eq!(
+            ConfigKey::SeasonSummer.get(&ConfigFile::default()),
+            "0 0 0 0 0"
+        );
     }
 
     #[test]

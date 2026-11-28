@@ -165,6 +165,9 @@ pub struct Fuse3OrthoUnionFS {
     /// DDS client, coalescer or caches above (night lighting, R8). Defaults
     /// to [`BlackLitSource`], which serves the minimal black DDS.
     lit_source: Arc<dyn LitTextureSource>,
+    /// Seasonal colour grader for virtual ortho textures. `None` serves
+    /// every texture as generated. Lit textures are never graded.
+    season: Option<Arc<crate::season::SeasonGrader>>,
     /// Per-open state for virtual DDS files, keyed by file handle.
     ///
     /// The kernel caps each FUSE read at 1 MiB, so X-Plane reading one 11.17 MB
@@ -245,6 +248,7 @@ impl Fuse3OrthoUnionFS {
             tile_request_callback: None,
             request_coalescer,
             lit_source: Arc::new(BlackLitSource),
+            season: None,
             dds_handles: DashMap::new(),
             next_fh: AtomicU64::new(1),
             pinned: Arc::new(PinnedTileBudget::new()),
@@ -281,6 +285,7 @@ impl Fuse3OrthoUnionFS {
             tile_request_callback: None,
             request_coalescer,
             lit_source: Arc::new(BlackLitSource),
+            season: None,
             dds_handles: DashMap::new(),
             next_fh: AtomicU64::new(1),
             pinned: Arc::new(PinnedTileBudget::new()),
@@ -306,6 +311,15 @@ impl Fuse3OrthoUnionFS {
     /// Serve lit textures from `source` instead of the black default.
     pub fn with_lit_source(mut self, source: Arc<dyn LitTextureSource>) -> Self {
         self.lit_source = source;
+        self
+    }
+
+    /// Grade virtual ortho textures for the season as they are read.
+    ///
+    /// The caches and the tile an open handle pins stay season-neutral: each
+    /// read grades only the blocks its byte range touches.
+    pub fn with_season_grader(mut self, grader: Arc<crate::season::SeasonGrader>) -> Self {
+        self.season = Some(grader);
         self
     }
 
@@ -898,8 +912,14 @@ impl Filesystem for Fuse3OrthoUnionFS {
             let end = std::cmp::min(offset.saturating_add(size), tile.len());
             // Refcount, not memcpy: the reply borrows the tile's allocation and
             // the kernel gets its window without one byte being copied (#237).
+            // With seasonal colours on, a texture whose season changes its
+            // colours gets its window copied and graded instead; every other
+            // texture is still the borrowed slice.
             let slice = if offset < end {
-                tile.slice(offset..end)
+                match &self.season {
+                    Some(season) => season.serve(coords.row, coords.zoom, &tile, offset, end),
+                    None => tile.slice(offset..end),
+                }
             } else {
                 Bytes::new()
             };
@@ -1648,6 +1668,9 @@ mod tests {
     /// separate executor round trip.
     struct CountingDdsClient {
         requests: Arc<std::sync::atomic::AtomicUsize>,
+        /// Declare the tile as BC1 in its header, so a season grader
+        /// recognises its blocks.
+        bc1: bool,
     }
 
     impl CountingDdsClient {
@@ -1656,9 +1679,18 @@ mod tests {
             (
                 Arc::new(Self {
                     requests: Arc::clone(&requests),
+                    bc1: false,
                 }),
                 requests,
             )
+        }
+
+        /// A client whose tiles declare BC1.
+        fn bc1() -> Arc<Self> {
+            Arc::new(Self {
+                requests: Arc::default(),
+                bc1: true,
+            })
         }
 
         /// A DDS that passes `validate_dds_or_placeholder`: right magic, right
@@ -1687,7 +1719,13 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(DdsResponse::cache_hit(
-                Self::valid_dds().into(),
+                {
+                    let mut dds = Self::valid_dds();
+                    if self.bc1 {
+                        dds[84..88].copy_from_slice(b"DXT1");
+                    }
+                    dds.into()
+                },
                 Duration::from_millis(1),
             ));
             rx
@@ -2253,6 +2291,136 @@ mod tests {
             expected,
             "the reply must alias the tile at the read offset, not copy from it"
         );
+    }
+
+    // ========================================================================
+    // Seasonal colours
+    // ========================================================================
+
+    /// A fixed flight date.
+    struct FlightDay(u16);
+
+    impl crate::season::SimDate for FlightDay {
+        fn day_of_year(&self) -> Option<u16> {
+            Some(self.0)
+        }
+    }
+
+    const MID_JANUARY: u16 = 14;
+    const MID_JULY: u16 = 195;
+
+    /// The virtual DDS fixture serving BC1 tiles, graded for `day`. The
+    /// fixture's texture (row 12754 at chunk zoom 16) lies at 66 degrees
+    /// north.
+    fn season_fixture(day: u16) -> (Fuse3OrthoUnionFS, TempDir) {
+        let (fs, _requests, temp) = virtual_dds_fixture();
+        let fs = Fuse3OrthoUnionFS::new(
+            fs.index().clone(),
+            CountingDdsClient::bc1(),
+            crate::fuse::EXPECTED_DDS_SIZE,
+        )
+        .with_season_grader(Arc::new(crate::season::SeasonGrader::new(
+            crate::season::SeasonSettings::default(),
+            Arc::new(FlightDay(day)),
+        )));
+        (fs, temp)
+    }
+
+    /// The bytes `offset..offset + size` as the fixture client produces them.
+    fn ungraded(offset: usize, size: usize) -> Vec<u8> {
+        let mut dds = CountingDdsClient::valid_dds();
+        dds[84..88].copy_from_slice(b"DXT1");
+        dds[offset..offset + size].to_vec()
+    }
+
+    #[tokio::test]
+    async fn test_summer_read_is_the_tile_as_generated_and_still_zero_copy() {
+        use fuse3::raw::Filesystem;
+
+        let (fs, _temp) = season_fixture(MID_JULY);
+        let ino = virtual_inode(&fs);
+        let opened = fs.open(test_request(), ino, 0).await.unwrap();
+        let reply = fs
+            .read(test_request(), ino, opened.fh, 4096, 4096)
+            .await
+            .unwrap();
+
+        assert_eq!(&reply.data[..], ungraded(4096, 4096).as_slice());
+        let handle = fs.dds_handles.get(&opened.fh).unwrap();
+        let tile = handle.tile.get().unwrap();
+        assert_eq!(reply.data.as_ptr(), unsafe { tile.as_ptr().add(4096) });
+    }
+
+    #[tokio::test]
+    async fn test_winter_read_is_graded_and_the_pinned_tile_stays_neutral() {
+        use fuse3::raw::Filesystem;
+
+        let (fs, _temp) = season_fixture(MID_JANUARY);
+        let ino = virtual_inode(&fs);
+        let opened = fs.open(test_request(), ino, 0).await.unwrap();
+
+        let head = fs
+            .read(test_request(), ino, opened.fh, 0, 4096)
+            .await
+            .unwrap();
+        assert_eq!(head.data.len(), 4096);
+        assert_eq!(&head.data[..128], ungraded(0, 128).as_slice(), "header");
+        assert_ne!(&head.data[128..], ungraded(128, 3968).as_slice(), "colours");
+
+        // The tile the handle pins is the generated one: the caches and the
+        // handle stay season-neutral.
+        let handle = fs.dds_handles.get(&opened.fh).unwrap();
+        let tile = handle.tile.get().unwrap();
+        assert_eq!(&tile[..4096], ungraded(0, 4096).as_slice());
+    }
+
+    /// The kernel splits a texture into ranged reads at offsets of its own
+    /// choosing; the bytes must not depend on where it cuts.
+    #[tokio::test]
+    async fn test_winter_reads_agree_however_the_file_is_split() {
+        use fuse3::raw::Filesystem;
+
+        let (fs, _temp) = season_fixture(MID_JANUARY);
+        let ino = virtual_inode(&fs);
+        let opened = fs.open(test_request(), ino, 0).await.unwrap();
+
+        let whole = fs
+            .read(test_request(), ino, opened.fh, 0, 8192)
+            .await
+            .unwrap()
+            .data;
+        let mut pieces = Vec::new();
+        // Cuts inside the header, inside a block and on a block edge.
+        for (offset, size) in [(0u64, 100u32), (100, 31), (131, 4002), (4133, 4059)] {
+            let part = fs
+                .read(test_request(), ino, opened.fh, offset, size)
+                .await
+                .unwrap();
+            pieces.extend_from_slice(&part.data);
+        }
+        assert_eq!(pieces.len(), 8192);
+        assert!(pieces == whole[..], "split reads must equal one read");
+    }
+
+    #[tokio::test]
+    async fn test_winter_read_past_the_end_is_short_then_empty() {
+        use fuse3::raw::Filesystem;
+
+        let (fs, _temp) = season_fixture(MID_JANUARY);
+        let ino = virtual_inode(&fs);
+        let opened = fs.open(test_request(), ino, 0).await.unwrap();
+        let size = crate::fuse::EXPECTED_DDS_SIZE as u64;
+
+        let tail = fs
+            .read(test_request(), ino, opened.fh, size - 100, 4096)
+            .await
+            .unwrap();
+        assert_eq!(tail.data.len(), 100);
+        let past = fs
+            .read(test_request(), ino, opened.fh, size, 4096)
+            .await
+            .unwrap();
+        assert!(past.data.is_empty());
     }
 
     /// `release()` must drop the tile, or every open file leaks 11.17 MB.

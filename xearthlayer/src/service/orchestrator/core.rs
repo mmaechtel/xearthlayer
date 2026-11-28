@@ -139,6 +139,10 @@ impl ServiceOrchestrator {
         // Create shared sim state for Web API adapter → prefetch coordinator
         let sim_state = crate::aircraft_position::web_api::shared_sim_state();
 
+        // Seasonal colours follow the flight's date, which arrives in the
+        // same sim state.
+        mount_manager.set_season(config.season, Arc::new(sim_state.clone()));
+
         // Create empty scenery index (populated during mount)
         let scenery_index = Arc::new(SceneryIndex::with_defaults());
 

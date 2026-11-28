@@ -249,6 +249,8 @@ The regex pattern for recognition:
 
 ### Lit Textures (Night Lighting)
 
+With seasonal colours on (`[season]`), a read of a virtual ortho texture whose season changes its colours returns a graded copy of the requested window in place of the borrowed slice; the tile itself stays as generated. See [seasonal-colour-design.md](seasonal-colour-design.md).
+
 Names ending `_LIT.dds` are lit textures for night lighting. They get their own inode (`LIT_INODE_FLAG`), never reach the DDS client, coalescer or caches, and are served by a `LitTextureSource`, which in phase 1 is the 152-byte black DDS. See [night-lighting-design.md](night-lighting-design.md).
 
 ## FUSE Operations

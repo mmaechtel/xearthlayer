@@ -157,6 +157,9 @@ pub struct MountManager {
     night_lighting: crate::night::NightLighting,
     /// Overall lit brightness multiplier (`night.brightness`).
     night_brightness: f64,
+    /// Seasonal colour grader for the ortho mount; `None` when `[season]`
+    /// changes no texture.
+    season_grader: Option<Arc<crate::season::SeasonGrader>>,
 }
 
 impl MountManager {
@@ -181,6 +184,7 @@ impl MountManager {
             night_enabled: false,
             night_lighting: crate::night::NightLighting::Off,
             night_brightness: crate::night::DEFAULT_NIGHT_BRIGHTNESS,
+            season_grader: None,
         }
     }
 
@@ -202,6 +206,31 @@ impl MountManager {
     pub fn set_fuse_limits(&mut self, max_background: u16, congestion_threshold: u16) {
         self.fuse_max_background = max_background;
         self.fuse_congestion_threshold = congestion_threshold;
+    }
+
+    /// Set the seasonal colours of the ortho mount (`[season]`).
+    ///
+    /// Off by default. Settings that can change no texture (mode `off`, or
+    /// only neutral looks) install no grader, so reads stay zero-copy.
+    pub fn set_season(
+        &mut self,
+        settings: crate::season::SeasonSettings,
+        sim_date: crate::season::SharedSimDate,
+    ) {
+        self.season_grader = settings
+            .is_active()
+            .then(|| Arc::new(crate::season::SeasonGrader::new(settings, sim_date)));
+        tracing::info!(
+            mode = %settings.mode,
+            active = self.season_grader.is_some(),
+            "Seasonal colours configured"
+        );
+    }
+
+    /// The seasonal colour settings in effect, `None` when no texture is
+    /// graded.
+    pub fn season(&self) -> Option<crate::season::SeasonSettings> {
+        self.season_grader.as_ref().map(|g| *g.settings())
     }
 
     /// Enable or disable generated night lighting for the ortho mount.
@@ -586,6 +615,10 @@ impl MountManager {
             {
                 ortho_union_fs = ortho_union_fs.with_lit_source(source);
             }
+        }
+
+        if let Some(grader) = &self.season_grader {
+            ortho_union_fs = ortho_union_fs.with_season_grader(Arc::clone(grader));
         }
 
         // Wire metrics client for coalesced request tracking
@@ -1090,6 +1123,7 @@ mod tests {
     fn test_night_brightness_defaults_to_one_and_is_settable() {
         let mut manager = MountManager::new();
         assert_eq!(manager.night_brightness, 1.0);
+        assert!(manager.season().is_none(), "seasonal colours start off");
         manager.set_night_brightness(1.25);
         assert_eq!(manager.night_brightness, 1.25);
     }

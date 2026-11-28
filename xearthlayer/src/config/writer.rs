@@ -251,6 +251,22 @@ enabled = {}
 ; Overall lit brightness, 0.5 to 1.5. A development setting.
 brightness = {}
 
+[season]
+; Seasonal colours: ortho photos are mostly taken in summer, so their colours
+; are changed to suit the season of the flight. No snow.
+; auto = the season of the flight's date in X-Plane (reversed in the southern
+; hemisphere, no change between the tropics); spring, summer, autumn or winter
+; = that season everywhere outside the tropics; off = never change a texture.
+mode = {}
+; The colour change of each season: five numbers from -1 to 1, 0 = no change,
+; in this order: brightness contrast saturation temperature vegetation.
+; vegetation acts only on what is green in the photo: positive turns it
+; towards yellow and russet, negative makes it a fresher green.
+spring = {}
+summer = {}
+autumn = {}
+winter = {}
+
 [tui]
 ; Status pane symbols: auto, emoji or plain (default: auto).
 ; auto uses emoji when the terminal can draw them and plain symbols otherwise.
@@ -311,6 +327,12 @@ symbols = {}
         // Night lighting settings
         config.night.enabled,
         config.night.brightness,
+        // Seasonal colour settings
+        config.season.mode,
+        config.season.looks[0],
+        config.season.looks[1],
+        config.season.looks[2],
+        config.season.looks[3],
         // Terminal dashboard settings
         config.tui.symbols,
         help_library_url = ini_comment(ConfigKey::PackagesLibraryUrl),

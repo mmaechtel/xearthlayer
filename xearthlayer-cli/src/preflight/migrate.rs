@@ -566,7 +566,14 @@ mod tests {
                 "{}: {text}",
                 path.display()
             );
-            assert!(!text.contains("\nmode ="), "{}: {text}", path.display());
+            // `[season]` has a current `mode` of its own, so look only at
+            // the `[prefetch]` section.
+            let prefetch = text.split("\n[").find(|s| s.starts_with("prefetch]"));
+            assert!(
+                !prefetch.unwrap().contains("\nmode ="),
+                "{}: {text}",
+                path.display()
+            );
         }
     }
 

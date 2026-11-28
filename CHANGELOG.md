@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Seasonal colours for ortho scenery**: Ortho photos are mostly taken in summer, so a winter flight looked like July. XEarthLayer now changes the colours of the ortho textures it generates to suit the season of the flight: by default spring turns green a little yellower, autumn makes it yellower and paler, winter turns it olive, and summer is the photo as delivered. Only what is green in the photo has its hue changed, so brown fields, roofs, roads and water keep their colour. No other imagery is downloaded and no snow is drawn.
+
+  The season follows the flight's date in X-Plane (`season.mode = auto`, the default), with the astronomical seasons reversed in the southern hemisphere by the latitude of each texture, and no change between the tropics. Until X-Plane reports the date, your computer's date is used. A fixed season or `off` can be set instead, and each season's change is five values (brightness, contrast, saturation, temperature, vegetation) in the new `[season]` section; see [configuration.md](docs/configuration.md).
+
+  The change is applied to the compressed texture as X-Plane reads it, on the two colours each 4×4 block stores, which costs about 2 ms per megabyte read and leaves the cache without any seasonal change. A different date or different settings therefore need no new downloads, no re-encoding and no cache clear. It works with every encoder and both texture formats. Night lighting textures and DDS files shipped inside packages are not changed. X-Plane reads each texture once, so a date changed during a flight shows only on scenery loaded afterwards.
+
 ## [0.5.0] - 2026-11-01
 
 ### Added

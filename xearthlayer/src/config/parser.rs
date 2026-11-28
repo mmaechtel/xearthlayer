@@ -456,6 +456,27 @@ pub(super) fn parse_ini(ini: &Ini) -> Result<ConfigFile, ConfigFileError> {
         }
     }
 
+    // [season] section
+    if let Some(section) = ini.section(Some("season")) {
+        let invalid = |key: &str, value: &str, reason: String| ConfigFileError::InvalidValue {
+            section: "season".to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
+            reason,
+        };
+        if let Some(v) = section.get("mode") {
+            config.season.mode = v.parse().map_err(|reason| invalid("mode", v, reason))?;
+        }
+        for season in crate::season::Season::ALL {
+            if let Some(v) = section.get(season.name()) {
+                config.season.looks[season.index()] =
+                    v.parse().map_err(|e: crate::season::SeasonLookError| {
+                        invalid(season.name(), v, e.to_string())
+                    })?;
+            }
+        }
+    }
+
     // [tui] section
     if let Some(section) = ini.section(Some("tui")) {
         if let Some(v) = section.get("symbols") {
@@ -611,6 +632,47 @@ mod tests {
                 .night
                 .brightness,
             0.75
+        );
+    }
+
+    #[test]
+    fn test_season_settings_round_trip_and_default_to_auto() {
+        use crate::season::{Season, SeasonLook, SeasonMode, SeasonSettings};
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("config.ini");
+        let mut config = ConfigFile::default();
+        assert_eq!(config.season, SeasonSettings::default());
+        assert_eq!(config.season.mode, SeasonMode::Auto);
+
+        config.season.mode = SeasonMode::Fixed(Season::Autumn);
+        config.season.looks[Season::Winter.index()] = "-0.1 0.2 -0.3 0.4 0.5".parse().unwrap();
+        config.save_to(&config_path).unwrap();
+
+        let loaded = ConfigFile::load_from(&config_path).unwrap();
+        assert_eq!(loaded.season, config.season);
+        assert_eq!(
+            *loaded.season.look(Season::Spring),
+            SeasonLook::default_for(Season::Spring)
+        );
+    }
+
+    #[test]
+    fn test_season_values_are_validated_on_load() {
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("config.ini");
+        for bad in ["mode = monsoon", "winter = 0 0 0 0", "spring = 0 0 0 0 3"] {
+            std::fs::write(&path, format!("[season]\n{bad}\n")).unwrap();
+            assert!(
+                ConfigFile::load_from(&path).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        std::fs::write(&path, "[season]\nmode = OFF\nautumn = 0, 0, -0.2, 0, 0.3\n").unwrap();
+        let loaded = ConfigFile::load_from(&path).unwrap();
+        assert_eq!(loaded.season.mode, crate::season::SeasonMode::Off);
+        assert_eq!(
+            loaded.season.look(crate::season::Season::Autumn).vegetation,
+            0.3
         );
     }
 

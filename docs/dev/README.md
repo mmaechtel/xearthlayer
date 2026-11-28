@@ -21,6 +21,7 @@ Technical documentation for XEarthLayer developers and contributors.
 | [DDS Implementation](dds-implementation.md) | BC1/BC3 texture compression, mipmap generation |
 | [Ortho Texture Quality: Findings](ortho-texture-quality-findings.md) | What was measured, rejected and left open on sharpening, JPEG restoration, block compression, mip chain and decals |
 | [GPU Encoding](gpu-encoding-design.md) | wgpu compute shader encoding, channel worker, memory optimization |
+| [Seasonal Colour Design](seasonal-colour-design.md) | Ortho textures recoloured for the season of the flight, on BC1 blocks at FUSE read time |
 | [Night Lighting Design](night-lighting-design.md) | Lit textures generated from OXO night recipes and Laminar art (proposed, v0.5.0) |
 | [GeoIndex Design](geo-index-design.md) | Geospatial reference database, patch region ownership |
 | [Cache Design](cache-design.md) | Three-tier caching (memory, DDS disk, chunk disk), LRU eviction |

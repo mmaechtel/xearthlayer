@@ -327,6 +327,7 @@ impl Default for ConfigFile {
                 enabled: DEFAULT_NIGHT_ENABLED,
                 brightness: DEFAULT_NIGHT_BRIGHTNESS,
             },
+            season: crate::season::SeasonSettings::default(),
             tui: TuiSettings {
                 symbols: DEFAULT_TUI_SYMBOLS.to_string(),
             },

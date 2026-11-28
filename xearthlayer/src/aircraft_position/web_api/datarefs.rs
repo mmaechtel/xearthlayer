@@ -57,15 +57,19 @@ pub const ALL_SIM_STATE_DATAREFS: &[&str] =
     &[PAUSED, SIM_SPEED, IS_REPLAY, ON_GROUND, SCENERY_LOADING];
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Optional datarefs (display only)
+// Optional datarefs (display and seasonal colours)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Smoothed time to draw a full sim frame, in seconds (float). 1.0 / FPS.
 pub const FRAME_RATE_PERIOD: &str = "sim/time/framerate_period";
 
-/// Datarefs subscribed when X-Plane has them. Display only: a missing one
+/// Date of the flight as days since 1 January (int: 0 = 1 January). Chooses
+/// the season of the seasonal colours; nothing else reads it.
+pub const LOCAL_DATE_DAYS: &str = "sim/time/local_date_days";
+
+/// Datarefs subscribed when X-Plane has them. A missing one
 /// must never fail the connection that position and sim state depend on.
-pub const OPTIONAL_DATAREFS: &[&str] = &[FRAME_RATE_PERIOD];
+pub const OPTIONAL_DATAREFS: &[&str] = &[FRAME_RATE_PERIOD, LOCAL_DATE_DAYS];
 
 /// All required datarefs (position + sim state). A missing one fails the
 /// connection.

@@ -44,6 +44,7 @@ pub mod prefetch;
 pub mod preflight;
 pub mod provider;
 pub mod runtime;
+pub mod season;
 pub mod service;
 pub mod system;
 pub mod tasks;
