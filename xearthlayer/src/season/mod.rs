@@ -27,7 +27,7 @@ mod look;
 mod table;
 
 pub use blocks::{graded_range, BlockLayout, DDS_HEADER_LEN};
-pub use grader::{SeasonGrader, SeasonSettings, SharedSimDate, SimDate};
+pub use grader::{GradeCostSnapshot, SeasonGrader, SeasonSettings, SharedSimDate, SimDate};
 pub use look::{SeasonLook, SeasonLookError};
 pub use table::GradeTable;
 

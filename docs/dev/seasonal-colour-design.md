@@ -111,6 +111,70 @@ The placeholder texture served when generation fails or times out goes through t
 
 `[season]` has five keys: `mode`, and `spring`, `summer`, `autumn`, `winter`, each holding its five values on one line (spaces or commas). One line per season was chosen over twenty separate keys: a look is edited as a whole, and the `ConfigKey` surface stays small.
 
+## Performance
+
+### What is known
+
+Measured in a development container, synthetic data, one core, release build:
+
+| | |
+|---|---|
+| Table build, once per season | about 2 ms |
+| A whole texture (10.66 MiB) | about 18 ms |
+| One FUSE read (at most 1 MiB) | about 2 ms |
+
+Against the rest of the pipeline, per texture:
+
+| Path | Cost without grading | Grading adds |
+|------|---------------------|--------------|
+| Cold download | about 1 to 2 s | about 1% |
+| Re-encode from cached chunks | about 50 to 200 ms | 10 to 35% |
+| DDS disk cache hit | about 3.5 ms | about five times as much |
+| Memory cache hit | under 1 ms | grading is nearly all of it |
+
+So grading shows where XEarthLayer is fastest, on cache hits, and stays about 18 ms per texture in absolute terms. Summer by default, the tropics and `mode = off` cost nothing.
+
+Nothing has been measured in a flight.
+
+### Risks
+
+- **Boundary bursts.** At a DSF boundary X-Plane reads hundreds of textures, almost all from cache. 500 textures are about 9 CPU-seconds spread over the cores: nothing on 16 cores, possibly felt on 4 to 6 cores shared with the simulator.
+- **Work on the Tokio workers.** Grading runs inline in the async `read`, not on the blocking pool: about 2 ms per read during which that worker serves nothing else.
+- **Copies.** Each graded read copies its window (up to 1 MiB, freed when the reply is sent), which gives up the zero-copy delivery of #237 for graded textures. A 1 MiB allocation is at the `M_MMAP_THRESHOLD` pin (see CLAUDE.md, Process Memory Management), so it may be an `mmap`/`munmap` pair per read. Not measured.
+- **macOS** serves repeat reads from the page cache, so a file is mostly graded once.
+
+### Measuring it
+
+The FUSE latency line of the dashboard and the `fuse_latency_*` fields of the metrics log **do not show grading**: they measure waits for tile generation in the executor and exclude cache hits by construction, and grading runs afterwards, in the read. The grader therefore keeps its own counters (`SeasonGrader::cost`) and logs them at INFO:
+
+- `Seasonal colours: grading cost so far`, each time another 1 GiB (about 96 textures) has been graded;
+- `Seasonal colours: grading cost this session`, when the mount comes down.
+
+Fields: `graded_reads`, `graded_mib`, `total_ms` (summed over threads), `mean_us_per_read`, `slowest_us`. Only graded reads are counted.
+
+A measurement:
+
+1. Build a release binary of this branch.
+2. Set `[season] mode = winter` (a fixed season grades every texture outside the tropics, whatever the date) and fly a route across at least one DSF boundary, with a warm cache so the reads are cache hits. Stop XEarthLayer and take the `grading cost this session` line from the log.
+3. Set `mode = off`, restart, fly the same route. No cache clear is needed between the runs.
+4. Compare, between the two runs: X-Plane's frame time and any stutter at the boundary, the scenery load time at flight start, and XEarthLayer's CPU time (`ps -o cputime` at the end of each run).
+
+What the numbers mean:
+
+- `total_ms / graded_mib` is the cost per MiB on this machine; about 1.7 ms was measured in the container.
+- `mean_us_per_read` near 2000 for 1 MiB reads is as expected. A `slowest_us` far above the mean (tens of milliseconds) means reads were descheduled under load, which is the boundary-burst risk above showing.
+- If frame time and load time do not differ between the runs, nothing below is worth doing.
+
+### If it needs to be faster
+
+In order of expected gain for effort:
+
+1. **Skip blocks the table does not change.** With the default looks only green endpoints change, so most blocks of most textures need no write; a block whose two endpoints map to themselves can be left as copied.
+2. **Reuse buffers** in place of an allocation per read.
+3. **Split large reads over cores** (rayon over block ranges).
+
+Not recommended: grading the whole texture once per open handle (pins another 10.66 MiB per handle, against the pinned-tile budget), or grading at cache write (the caches would no longer be season-neutral).
+
 ## Not done
 
 - **Fade at the tropics.** The change stops at 23.44° with a hard edge between a graded texture and an ungraded one. With the default looks only greens differ. A fade would need a table per strength step.

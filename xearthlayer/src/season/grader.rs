@@ -6,8 +6,9 @@
 //! default, anything between the tropics, a neutral look) is served as the
 //! zero-copy slice it always was.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tracing::info;
@@ -80,6 +81,43 @@ fn system_day_of_year() -> u16 {
 const NOTHING_LOGGED: u8 = 0;
 const FROM_SIM: u8 = 8;
 
+/// Graded bytes between two progress lines in the log: about 96 textures.
+const REPORT_EVERY_BYTES: u64 = 1 << 30;
+
+/// What grading has cost this session. Grading runs inside the FUSE read,
+/// after the tile is resolved, so no executor or FUSE latency figure sees
+/// it; these counters are its only measure.
+#[derive(Debug, Default)]
+struct GradeCost {
+    reads: AtomicU64,
+    bytes: AtomicU64,
+    nanos: AtomicU64,
+    slowest_nanos: AtomicU64,
+}
+
+/// A copy of the grading cost counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GradeCostSnapshot {
+    /// Reads that were graded (ungraded reads are not counted).
+    pub reads: u64,
+    /// Bytes returned by those reads.
+    pub bytes: u64,
+    /// Time spent grading them, summed over all threads.
+    pub total: Duration,
+    /// The slowest single read.
+    pub slowest: Duration,
+}
+
+impl GradeCostSnapshot {
+    /// Mean time per graded read.
+    pub fn mean(&self) -> Duration {
+        match self.reads {
+            0 => Duration::ZERO,
+            reads => self.total / reads as u32,
+        }
+    }
+}
+
 /// Grades virtual ortho textures as they are read.
 pub struct SeasonGrader {
     settings: SeasonSettings,
@@ -89,6 +127,7 @@ pub struct SeasonGrader {
     sim_date: SharedSimDate,
     today: fn() -> u16,
     logged: AtomicU8,
+    cost: GradeCost,
 }
 
 impl SeasonGrader {
@@ -100,6 +139,7 @@ impl SeasonGrader {
             sim_date,
             today: system_day_of_year,
             logged: AtomicU8::new(NOTHING_LOGGED),
+            cost: GradeCost::default(),
         }
     }
 
@@ -184,12 +224,60 @@ impl SeasonGrader {
     ///
     /// Panics when `start..end` is not a valid range of `tile`.
     pub fn serve(&self, row: u32, chunk_zoom: u8, tile: &Bytes, start: usize, end: usize) -> Bytes {
+        let started = Instant::now();
         let graded = self.table_for(row, chunk_zoom).and_then(|table| {
             BlockLayout::of(tile).map(|layout| graded_range(tile, layout, table, start, end))
         });
         match graded {
-            Some(bytes) => Bytes::from(bytes),
+            Some(bytes) => {
+                self.record_cost(bytes.len() as u64, started.elapsed());
+                Bytes::from(bytes)
+            }
             None => tile.slice(start..end),
+        }
+    }
+
+    /// Count one graded read, and log the running cost each time another
+    /// [`REPORT_EVERY_BYTES`] has been graded.
+    fn record_cost(&self, bytes: u64, elapsed: Duration) {
+        let nanos = elapsed.as_nanos() as u64;
+        self.cost.reads.fetch_add(1, Ordering::Relaxed);
+        self.cost.nanos.fetch_add(nanos, Ordering::Relaxed);
+        self.cost.slowest_nanos.fetch_max(nanos, Ordering::Relaxed);
+        let before = self.cost.bytes.fetch_add(bytes, Ordering::Relaxed);
+        if before / REPORT_EVERY_BYTES != (before + bytes) / REPORT_EVERY_BYTES {
+            self.log_cost("Seasonal colours: grading cost so far");
+        }
+    }
+
+    /// What grading has cost since this grader was built.
+    pub fn cost(&self) -> GradeCostSnapshot {
+        GradeCostSnapshot {
+            reads: self.cost.reads.load(Ordering::Relaxed),
+            bytes: self.cost.bytes.load(Ordering::Relaxed),
+            total: Duration::from_nanos(self.cost.nanos.load(Ordering::Relaxed)),
+            slowest: Duration::from_nanos(self.cost.slowest_nanos.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn log_cost(&self, message: &'static str) {
+        let cost = self.cost();
+        info!(
+            graded_reads = cost.reads,
+            graded_mib = cost.bytes >> 20,
+            total_ms = cost.total.as_millis() as u64,
+            mean_us_per_read = cost.mean().as_micros() as u64,
+            slowest_us = cost.slowest.as_micros() as u64,
+            "{message}"
+        );
+    }
+}
+
+impl Drop for SeasonGrader {
+    /// The session's total, logged when the mount comes down.
+    fn drop(&mut self) {
+        if self.cost().reads > 0 {
+            self.log_cost("Seasonal colours: grading cost this session");
         }
     }
 }
@@ -334,6 +422,26 @@ mod tests {
         // A read cut through the block gives the same bytes.
         let part = grader.serve(row, zoom, &tile, 130, 133);
         assert_eq!(part[..], served[130..133]);
+    }
+
+    #[test]
+    fn only_graded_reads_are_counted_in_the_cost() {
+        let tile = green_tile();
+        let (row, zoom) = texture_at(48.0);
+
+        let summer = grader(SeasonMode::Auto, Some(JULY));
+        summer.serve(row, zoom, &tile, 0, tile.len());
+        assert_eq!(summer.cost(), GradeCostSnapshot::default());
+        assert_eq!(summer.cost().mean(), Duration::ZERO);
+
+        let winter = grader(SeasonMode::Auto, Some(JANUARY));
+        winter.serve(row, zoom, &tile, 0, tile.len());
+        winter.serve(row, zoom, &tile, 128, 136);
+        let cost = winter.cost();
+        assert_eq!(cost.reads, 2);
+        assert_eq!(cost.bytes, tile.len() as u64 + 8);
+        assert!(cost.slowest <= cost.total);
+        assert!(cost.mean() <= cost.slowest);
     }
 
     #[test]
