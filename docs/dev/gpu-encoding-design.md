@@ -94,7 +94,7 @@ pub enum CompressorBackend {
 Rather than wrapping the GPU compressor in a `Mutex` (which serializes all GPU work), a dedicated worker thread receives requests via an `mpsc` channel:
 
 ```
-demand lane   BuildAndCacheDds ──► demand channel (32)          ──┐
+demand lane   BuildAndCacheDds ──► demand channel (1)           ──┐
                                                                   ├─► GPU worker (thread xel-gpu-encoder)
 prefetch lane BuildAndCacheDds ──► prefetch channel (CPU pool)  ──┘   demand first
 ```
@@ -288,6 +288,36 @@ worker leaks its processor (`std::mem::forget`) instead of dropping it, and
 XEarthLayer can still exit. A clean shutdown, a lost device and tiles that
 failed in time drop it normally.
 
+### Demand overflow to ISPC
+
+The demand channel holds one request (`DEMAND_CHANNEL_CAPACITY`), and its
+handle hands a tile back when the channel is full (`WhenFull::HandBack`):
+`try_send` instead of `send`. The tile comes back at once as
+`ChainOutcome::Returned` with the reason `GPU busy` (`GPU_BUSY`), and
+`DdsEncoder` encodes it with its fallback compressor, ISPC. The prefetch
+channel keeps `WhenFull::Wait`. There is no config key and no environment
+variable: the size is derived, like every other concurrency limit.
+
+A `GPU busy` tile is no failure. The GPU's health, the Status pane and the log
+level (debug) are untouched, and the tile is counted as `busy`, not as
+`fallback`. A closed channel is the refused branch as before, and a job
+cancelled before the send leaves. A `Full` request was never published, so
+`RequestClaim` and `admit` are not involved. A cancelled request already in the
+channel stays there until the worker reads it, so while it occupies the one
+slot every demand tile that arrives can overflow to ISPC, which encodes the
+same bytes.
+
+The bound: one buffered demand request plus at most two tiles in the processor
+(`PipelinedProcessor::DEPTH`). The prefetch lane has its own channel, and the
+CPU fallbacks run beside the GPU.
+
+Why 1. Measured on 2026-11-30: the iGPU takes 20.6 ms a tile in a burst against
+about 38 ms for one ISPC thread. A simulation holding 2 to 4 tiles in the
+system did equally well, and from 6 tiles the GPU's queue waits again, which
+is slower than handing the tile to an idle ISPC thread. One buffered request
+keeps the GPU fed while a tile finishes and leaves the rest of a burst to the
+CPU.
+
 ### Stage Timing and Queue Depth (#419)
 
 Each tile's `GpuTileTiming` comes back in its `GpuEncodeReply`:
@@ -307,7 +337,7 @@ They appear in three places:
 
 - **The profile trace** (`run --profile`): spans `gpu_encode` (caller), `gpu_tile` (worker, with `gpu_kernel_us` and `gpu_mips_us`), and `gpu_buffers`, `gpu_upload`, `gpu_submit`, `gpu_poll` and `gpu_readback`. The debug line `GPU kernel time` gives `bc1_us` and `mips_us` per tile.
 - **The debug log**: one `GPU encode: tile stages` line per tile. Since #423 the worker writes the levels into the DDS file in place, so there is no header assembly copy.
-- **A `GPU encode sample` line every 60 s** at info, only when the window saw a tile or a failure. It gives p50, p95 and max per stage, tiles, `failed` (every request that came back without a tile: worker errors, a worker not running, a dropped reply), `fallback` (tiles handed back and encoded on ISPC: after a failure, or by the queue-age valve), `health` (`healthy` or `failed`), `overlapped` (tiles begun while another was in flight, #425) and the queue depth, now and the window's maximum. The service builder starts it, so a channel built in a test has no logger taking its samples. A window keeps at most 10,000 tiles (`WINDOW_CAP`) and counts the rest as `unsampled`.
+- **A `GPU encode sample` line every 60 s** at info, for any window that is not idle: a tile, a failure, a `fallback`, a `busy` hand-back, a cancel or a request in the queue (`GpuSample::is_idle`). It gives p50, p95 and max per stage, tiles, `failed` (every request that came back without a tile: worker errors, a worker not running, a dropped reply), `fallback` (tiles handed back and encoded on ISPC: after a failure, or by the queue-age valve), `busy` (demand tiles handed back and encoded on ISPC because the one-request demand channel was full; no failure), `health` (`healthy` or `failed`), `overlapped` (tiles begun while another was in flight, #425) and the queue depth, now and the window's maximum. The service builder starts it, so a channel built in a test has no logger taking its samples. A window keeps at most 10,000 tiles (`WINDOW_CAP`) and counts the rest as `unsampled`.
 
 Each lane has its own `GpuEncodeStats` and its own `GPU encode sample` line, with a `lane` field (`demand` or `prefetch`) and a `cancelled` count (#421, #422). The queue depth is raised before the send and lowered when the reply, the failure or the caller's cancel is back, by a guard that drops on every path. It counts callers, including those waiting on a full channel, which the channel's own capacity does not show; a caller that leaves on a cancel stops counting while its request may still be buffered.
 

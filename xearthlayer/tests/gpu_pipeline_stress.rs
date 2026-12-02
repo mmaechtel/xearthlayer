@@ -180,7 +180,12 @@ mod gpu_stress {
                 }
             };
 
-        let channel = Arc::new(channels.demand);
+        // The prefetch lane: its channel waits when full, so every tile is the
+        // GPU's (serial: never two prefetch tiles in flight). The demand lane
+        // hands a tile to ISPC when its one slot is full. That two tiles
+        // overlap is covered by `gpu_full_mipmap_chain` (demand plus
+        // prefetch) and the `TwoPhase` unit test in `gpu_channel.rs`.
+        let channel = Arc::new(channels.prefetch);
         let stats = Arc::clone(channel.stats());
         let source = Arc::new(test_image(image_size));
         let initial_rss = rss_mb();
